@@ -1,0 +1,115 @@
+version: '3.9'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: sentinelai_postgres
+    environment:
+      POSTGRES_USER: sentinelai_user
+      POSTGRES_PASSWORD: secure_password_here
+      POSTGRES_DB: sentinelai_xdr
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinelai_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sentinelai_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: sentinelai_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+    networks:
+      - sentinelai_network
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: sentinelai_backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://sentinelai_user:secure_password_here@db:5432/sentinelai_xdr
+      REDIS_URL: redis://redis:6379
+      DEBUG: "False"
+      SECRET_KEY: your-super-secret-key-change-this-in-production
+      ALLOWED_ORIGINS: http://localhost:3000,http://localhost:8000,http://127.0.0.1:3000,http://127.0.0.1:8000
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    volumes:
+      - ./backend:/app
+    networks:
+      - sentinelai_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Next.js Frontend
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: sentinelai_frontend
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://backend:8000
+      NEXT_PUBLIC_APP_NAME: SentinelAI XDR
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ./frontend:/app
+      - /app/.next
+    networks:
+      - sentinelai_network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PgAdmin (optional - for database management)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: sentinelai_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@sentinelai.local
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5050:80"
+    depends_on:
+      - db
+    networks:
+      - sentinelai_network
+
+networks:
+  sentinelai_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
